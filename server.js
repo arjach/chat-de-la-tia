@@ -17,10 +17,25 @@ const server = http.createServer(app);
 // la última de x-forwarded-for, que la agrega Render. Si algún día ponés la nube naranja de Cloudflare,
 // configurá la variable TRUST_IP_HEADER=cf-connecting-ip en Render.
 const TRUST_IP_HEADER = (process.env.TRUST_IP_HEADER || "").toLowerCase().trim();
+const CF_V4 = ["173.245.48.0/20","103.21.244.0/22","103.22.200.0/22","103.31.4.0/22","141.101.64.0/18","108.162.192.0/18","190.93.240.0/20","188.114.96.0/20","197.234.240.0/22","198.41.128.0/17","162.158.0.0/15","104.16.0.0/13","104.24.0.0/14","172.64.0.0/13","131.0.72.0/22"];
+const v4n = (ip) => { const m = String(ip).match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/); return m ? ((+m[1] * 16777216) + (+m[2] << 16) + (+m[3] << 8) + (+m[4])) : null; };
+const inCidr = (n, cidr) => { const [b, l] = cidr.split("/"), bn = v4n(b), sh = 32 - +l; return n >= 0 && bn !== null && Math.floor(n / 2 ** sh) === Math.floor(bn / 2 ** sh); };
+// IP interna (de la red de Render, de la compañía de celular, etc.): no sirve para ubicar ni para banear a nadie
+function isPrivateIp(ip) {
+  const v = String(ip || "").replace(/^::ffff:/, "").toLowerCase();
+  if (!v) return true;
+  const n = v4n(v);
+  if (n !== null) return v.startsWith("10.") || v.startsWith("127.") || v.startsWith("192.168.") || v.startsWith("169.254.") || v.startsWith("0.") || /^172\.(1[6-9]|2\d|3[01])\./.test(v) || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(v);
+  return v === "::1" || v.startsWith("fc") || v.startsWith("fd") || v.startsWith("fe80");
+}
+const isInfraIp = (ip) => { const v = String(ip || "").replace(/^::ffff:/, ""); if (isPrivateIp(v)) return true; const n = v4n(v); if (n !== null) return CF_V4.some((c) => inCidr(n, c)); return /^(2400:cb00|2606:4700|2803:f800|2405:b500|2405:8100|2a06:98c0|2c0f:f248)/i.test(v); };
 function realIp(headers = {}, fallback = "") {
   const h = (k) => String(headers[k] || "").trim();
   if (TRUST_IP_HEADER) return (h(TRUST_IP_HEADER) || fallback || "").slice(0, 64);
+  // x-forwarded-for: se lee de derecha a izquierda saltando los saltos de infraestructura (Render, Cloudflare);
+  // el primero que NO es de infraestructura es el visitante real (lo que está más a la izquierda lo puede inventar el cliente).
   const xff = h("x-forwarded-for").split(",").map((x) => x.trim()).filter(Boolean);
+  for (let i = xff.length - 1; i >= 0; i--) if (!isInfraIp(xff[i])) return xff[i].slice(0, 64);
   return (xff[xff.length - 1] || fallback || "").slice(0, 64);
 }
 const SEC = {
@@ -240,7 +255,7 @@ const BAN_IP_MAX = 24 * 3600e3; // por red hasta 24 h (los habituales con experi
 const FOREVER = 8.64e15;
 function banFind(ip, dev, nick) {
   const t = now();
-  for (const k of [ip && "ip:" + ip, dev && "dev:" + dev, nick && "nick:" + String(nick).toLowerCase()]) {
+  for (const k of [ip && !isPrivateIp(ip) && "ip:" + ip, dev && "dev:" + dev, nick && "nick:" + String(nick).toLowerCase()]) {
     if (!k) continue;
     const b = bans.get(k);
     if (b && b.until > t) return b;
@@ -253,7 +268,7 @@ function banAdd(c, ms, reason, by) {
   const info = { until, nick: c.nick || "", by, reason, at };
   if (c.dev) bans.set("dev:" + c.dev, info);
   if (c.nick) bans.set("nick:" + c.nick.toLowerCase(), info);
-  if (c.ip) bans.set("ip:" + c.ip, { ...info, until: Math.min(until, at + BAN_IP_MAX) });
+  if (c.ip && !isPrivateIp(c.ip)) bans.set("ip:" + c.ip, { ...info, until: Math.min(until, at + BAN_IP_MAX) });
   dirty();
 }
 function banRemove(nick) {
@@ -279,7 +294,7 @@ const lastOf = new Map();   // apodo (minúsculas) -> { d, i, t }  (para buscar 
 const sanctions = new Map(); // apodo (minúsculas) -> { k: "baneo" | "silencio" | …, t }
 const relAlerted = new Map(); // "apodo|otro" -> cuándo se avisó (para no repetir)
 const SEEN_DEV_MS = 60 * 86400e3, SEEN_NET_MS = 14 * 86400e3, SANCTION_MS = 30 * 86400e3;
-const netKey = (ip) => "i:" + require("crypto").createHmac("sha256", process.env.ADMIN_PASSWORD || "gente-rota").update(String(ip || "")).digest("base64url").slice(0, 16);
+const netKey = (ip) => isPrivateIp(ip) ? "" : "i:" + require("crypto").createHmac("sha256", process.env.ADMIN_PASSWORD || "gente-rota").update(String(ip || "")).digest("base64url").slice(0, 16);
 // Cómo ven la conexión los mods: "Red A3F9" (código estable, siempre igual para la misma conexión) + IP parcial. El dueño ve la IP completa.
 const netCodeOf = (key) => "Red " + String(key || "").replace(/^i:/, "").replace(/[^A-Za-z0-9]/g, "").slice(0, 4).toUpperCase();
 function ipMask(ip) {
@@ -287,12 +302,12 @@ function ipMask(ip) {
   if (/^\d+\.\d+\.\d+\.\d+$/.test(v)) return v.split(".").slice(0, 2).join(".") + ".x.x";
   return v.includes(":") ? v.split(":").slice(0, 2).join(":") + ":x" : "?";
 }
-const netLabel = (viewer, ip) => !ip ? "" : `${netCodeOf(netKey(ip))} · ${viewer.owner ? String(ip).replace(/^::ffff:/, "") : ipMask(ip)}`;
+const netLabel = (viewer, ip) => !ip || isPrivateIp(ip) ? "sin dato (IP interna)" : `${netCodeOf(netKey(ip))} · ${viewer.owner ? String(ip).replace(/^::ffff:/, "") : ipMask(ip)}`;
 function seenNote(c) {
   if (!c.nick || c.bot) return;
   const t = now(), n = c.nick, ln = n.toLowerCase(), keys = [];
   if (c.dev) keys.push("d:" + c.dev);
-  if (c.ip) keys.push(netKey(c.ip));
+  if (c.ip && netKey(c.ip)) keys.push(netKey(c.ip));
   for (const k of keys) {
     const arr = (seenBy.get(k) || []).filter((x) => x.n.toLowerCase() !== ln && t - x.t < SEEN_DEV_MS);
     arr.push({ n, t }); seenBy.set(k, arr.slice(-12));
@@ -4916,6 +4931,7 @@ async function loadState() {
       (st.modKeys || []).forEach(([k, n]) => { if (!modKeys.has(k)) modKeys.set(k, n); });
       (st.bans || []).forEach(([k, b]) => {
         if (typeof b === "number") { b = { until: b, nick: "", by: "", reason: "Baneo anterior" }; k = "ip:" + k; } // formato viejo
+        if (k.startsWith("ip:") && isPrivateIp(k.slice(3))) return; // baneos por IP interna: bloqueaban a todos
         if (b?.until > now()) bans.set(k, b);
       });
       if (Array.isArray(st.modLog)) modLog = st.modLog.slice(-200);
