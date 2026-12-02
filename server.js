@@ -182,6 +182,10 @@ const STATUSES = ["disponible", "hablar", "escucho", "ausente", "nomolestar"];
 const REACTIONS = ["❤️", "🫂", "👍", "😂", "😢", "🔥", "💛"];
 const RESERVED = ["anonimo", "vos", "fastidio", "guardian", "crupier", "admin", "administrador", "moderador", "mod", "sistema", "bot", "__general__"];
 
+// Apodos prohibidos (se buscan DENTRO del apodo, sin tildes, sin símbolos y con letras repetidas colapsadas). /nickprohibido +palabra | -palabra | lista
+let NICK_BAD = ["hdp","hijodeputa","hijoputa","puto","puta","pelotudo","forro","conchudo","concha","verga","pija","chupapija","mierda","trolo","sidoso","mongol","retrasado","violador","pedofilo","nazi","hitler"];
+const nickBadHit = (nick) => { const n = norm(nick).replace(/[^a-zñ0-9]/g, "").replace(/0/g, "o").replace(/1/g, "i").replace(/3/g, "e").replace(/4/g, "a").replace(/5/g, "s").replace(/7/g, "t").replace(/(.)\1+/g, "$1"); return NICK_BAD.some((w) => w && n.includes(w.replace(/(.)\1+/g, "$1"))); };
+
 // Vacía: los insultos están permitidos. El admin puede sumar palabras con /filtro +palabra
 let BAD_WORDS = [];
 // Incitación a hacerse daño: cuenta doble
@@ -319,6 +323,15 @@ function relScan(c) {
     out.push(strong ? `📱 mismo dispositivo que ${x.n} (${s})` : `📶 misma red que ${x.n} (${s}) — puede ser casualidad`);
   }
   if (relAlerted.size > 2000) relAlerted.clear();
+  // Si es un apodo nuevo que entra desde la red de alguien baneado hace poco: silencio fantasma 1 h (el troll no se entera, así no rota de apodo)
+  const oldP = profiles.get(c.pkey);
+  if (!isShadow(c) && !(oldP && (oldP.xp || 0) >= 30) && r.net.some((x) => banFind(null, null, x.n) && (sanctions.get(x.n.toLowerCase())?.t || 0) > t - 6 * 3600e3)) {
+    const until = t + 3600e3, info = { until, nick: c.nick, by: "🤖 detector", at: t };
+    if (c.dev) shadows.set("dev:" + c.dev, info);
+    shadows.set("nick:" + c.nick.toLowerCase(), info);
+    c.shadowUntil = until; dirty(); markSanction(c.nick, "fantasma auto");
+    out.push("👻 lo dejé en silencio fantasma 1 h (si es inocente: /desfantasma " + c.nick + ")");
+  }
   if (out.length) { notifyAdmins(`⚠️ Posible cuenta camuflada: ${c.nick} entra desde ${out.join(" · ")}. Mirá /info ${c.nick}`); logMod("🔍 detector", `${c.nick}: ${out.join(" · ")}`); }
 }
 
@@ -357,7 +370,7 @@ function setRefugio(min, by) {
   refugioTimer.unref?.();
 }
 const userList = (viewer) =>
-  [...clients.values()].filter((c) => c.nick && !(viewer && blockedPair(viewer, c)))
+  [...clients.values()].filter((c) => c.nick && !(viewer && blockedPair(viewer, c)) && !(isShadow(c) && viewer !== c && !viewer?.admin))
     .map((c) => ({ nick: c.nick, status: c.status, admin: c.admin, role: role(c), champ: isChamp(c.nick), av: c.avatar ? c.avVer : 0, bio: c.bio || "", ...achInfo(c), ...(canPhoto(c) ? { ph: true } : {}), ...(c.away ? { away: true, awayAt: c.awayAt || 0 } : {}) }))
     .sort((a, b) => a.nick.localeCompare(b.nick));
 const pushUsers = () => { for (const [sid, c] of clients) if (c.nick) io.to(sid).emit("users", userList(c)); };
@@ -368,6 +381,7 @@ function emitFrom(sender, event, payload, skipSelf = false) {
   const to = [];
   for (const [sid, rc] of clients) {
     if (!rc.nick || (skipSelf && rc === sender) || blockedPair(rc, sender)) continue;
+    if ((event === "user-joined" || event === "user-left") && isShadow(sender) && !rc.admin) continue; // 👻 su entrada/salida no se anuncia
     to.push(sid);
   }
   if (to.length) io.to(to).emit(event, payload);
@@ -733,9 +747,10 @@ function runCommand(c, id, text, room = "general") {
       const key = genKey(); modKeys.set(key, name); dirty();
       return notice(id, `🔑 Clave creada para ${name}: ${key}\nPasásela por WhatsApp. Cuando entre al chat (con cualquier apodo) escribe: /admin ${key}` + (db.on ? "\n💾 Queda guardada en la base de datos." : `\nPara que no se pierda si Render se reinicia, agregá en MOD_KEYS: ${name}:${key}`), "mod");
     }
-    if (cmd === "quitarclave") {
+    // /desmod de alguien que no está conectado = anular su clave (mismo efecto)
+    if (cmd === "quitarclave" || (cmd === "desmod" && !target)) {
       const name = arg.trim().toLowerCase();
-      if (!name) return notice(id, "Uso: /quitarclave <nombre>");
+      if (!name) return notice(id, `Uso: /${cmd} <nombre>`);
       const keys = [...modKeys].filter(([, n]) => n.toLowerCase() === name).map(([k]) => k);
       if (!keys.length) return notice(id, `No hay ninguna clave a nombre de "${arg.trim()}". Mirá la lista con /mods`, "mod");
       keys.forEach((k) => modKeys.delete(k)); dirty();
@@ -859,6 +874,17 @@ function runCommand(c, id, text, room = "general") {
       if (!L) return notice(id, `No tengo registro de «${targetNick}» (o hace mucho que no entra).`, "mod");
       return notice(id, `${target ? target.c.nick : targetNick}${sanctionTxt(targetNick) ? " · " + sanctionTxt(targetNick) : ""}\n` + relatedText(targetNick, L.d, L.i), "mod");
     }
+    case "nickprohibido": {
+      if (!c.owner) return notice(id, "Solo el dueño.", "warn");
+      const a = String(arg || "").trim();
+      if (!a || a === "lista") return notice(id, "Palabras prohibidas en apodos: " + NICK_BAD.join(", ") + "\nUso: /nickprohibido +palabra o -palabra", "mod");
+      const w = norm(a.slice(1)).replace(/[^a-zñ0-9]/g, "");
+      if (!/^[+-]/.test(a) || w.length < 2) return notice(id, "Uso: /nickprohibido +palabra o -palabra", "warn");
+      if (a[0] === "+" && !NICK_BAD.includes(w)) NICK_BAD.push(w);
+      if (a[0] === "-") NICK_BAD = NICK_BAD.filter((x) => x !== w);
+      dirty(); logMod(c.nick, `🚫 apodos prohibidos: ${a}`);
+      return notice(id, `✅ Listo (${NICK_BAD.length} palabras). Se aplica a apodos nuevos.`, "mod");
+    }
     case "fantasma": {
       if (!target) return notice(id, "No encuentro a ese usuario (tiene que estar conectado/a). Uso: /fantasma Apodo [1h | 1d | 3d | 1sem]", "warn");
       if (target.c.admin) return notice(id, "No podés poner en fantasma a un moderador.", "warn");
@@ -867,7 +893,7 @@ function runCommand(c, id, text, room = "general") {
       const until = ms === Infinity ? FOREVER : now() + ms, info = { until, nick: target.c.nick, by: c.nick, at: now() };
       if (target.c.dev) shadows.set("dev:" + target.c.dev, info);
       shadows.set("nick:" + target.c.nick.toLowerCase(), info);
-      target.c.shadowUntil = until; dirty();
+      target.c.shadowUntil = until; dirty(); pushUsers();
       markSanction(target.c.nick, "fantasma");
       logMod(c.nick, `👻 puso en silencio fantasma a ${target.c.nick} (${fmtDur(ms)})`);
       notifyAdmins(`👻 ${c.nick} puso a ${target.c.nick} en silencio fantasma (${fmtDur(ms)}). Sus mensajes los ven solo él/ella y los mods. No se le avisa.`);
@@ -878,6 +904,7 @@ function runCommand(c, id, text, room = "general") {
       if (!n) return notice(id, "Uso: /desfantasma Apodo", "warn");
       let k = 0; for (const [key, sh] of shadows) if (sh.nick.toLowerCase() === n) { shadows.delete(key); k++; }
       if (target) target.c.shadowUntil = 0;
+      pushUsers();
       if (k) { dirty(); logMod(c.nick, `👻 sacó el silencio fantasma a ${n}`); }
       return notice(id, k || target ? `✅ ${target ? target.c.nick : targetNick} ya se ve de nuevo.` : `No encuentro un silencio fantasma de «${targetNick}».`, "mod");
     }
@@ -3143,7 +3170,7 @@ io.on("connection", (socket) => {
     if (nick.length < 2) return cb({ ok: false, error: "El apodo tiene que tener al menos 2 caracteres." });
     if (!/^[\p{L}\p{N} _.\-]+$/u.test(nick)) return cb({ ok: false, error: "Usá solo letras, números, espacios, punto, guion o guion bajo." });
     if (RESERVED.includes(norm(nick)) || norm(nick).includes("fastidio")) return cb({ ok: false, error: "Ese apodo no se puede usar." });
-    if (censor(nick).hits) return cb({ ok: false, error: "Elegí otro apodo." });
+    if (censor(nick).hits || nickBadHit(nick)) return cb({ ok: false, error: "Elegí otro apodo." });
     if (users.has(nick.toLowerCase())) {
       const hid = users.get(nick.toLowerCase()), held = clients.get(hid), hs = held && sessions.get(held.token);
       // Es la misma persona desde el mismo celu y navegador: le devolvemos su lugar
@@ -4108,6 +4135,7 @@ function cosmetics(p) {
 const EMOJI_RE = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|[‍️\u{1F3FB}-\u{1F3FF}])+$/u;
 let lastEntry = new Map(); // pkey -> cuándo anunció su entrada (no repetir al recargar)
 function entryAnnounce(c) {
+  if (isShadow(c)) return;
   const p = c.pkey && profiles.get(c.pkey); if (!p?.eq?.entry && p?.eq?.entry !== 0) return;
   if (now() - (lastEntry.get(c.pkey) || 0) < 30 * 60000) return;
   lastEntry.set(c.pkey, now());
@@ -4829,7 +4857,7 @@ function snapshot() {
     seenBy: [...seenBy].filter(([, a]) => t - (a.at(-1)?.t || 0) < SEEN_DEV_MS), lastOf: [...lastOf].filter(([, x]) => t - x.t < SEEN_DEV_MS),
     sanctions: [...sanctions].filter(([, x]) => t - x.t < SANCTION_MS), shadows: [...shadows].filter(([, x]) => x.until > t),
     points: [...points],
-    pinned, slowMode, badWords: BAD_WORDS, locked: [...lockedRooms], events, approvalMode,
+    pinned, slowMode, badWords: BAD_WORDS, nickBad: NICK_BAD, locked: [...lockedRooms], events, approvalMode,
     weekly: { start: weekly.start, points: [...weekly.points] }, champions,
   };
 }
@@ -4879,6 +4907,7 @@ async function loadState() {
       (st.points || []).forEach(([n, p]) => points.set(n, p));
       pinned = st.pinned || ""; slowMode = st.slowMode || 0;
       if (Array.isArray(st.badWords)) BAD_WORDS = st.badWords;
+      if (Array.isArray(st.nickBad)) NICK_BAD = st.nickBad;
       if (["nuevos", "todos", "no"].includes(st.approvalMode)) approvalMode = st.approvalMode;
       (st.locked || []).forEach((r) => lockedRooms.add(r));
       if (Array.isArray(st.events)) events = st.events;
