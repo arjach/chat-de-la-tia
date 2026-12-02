@@ -182,9 +182,16 @@ const STATUSES = ["disponible", "hablar", "escucho", "ausente", "nomolestar"];
 const REACTIONS = ["❤️", "🫂", "👍", "😂", "😢", "🔥", "💛"];
 const RESERVED = ["anonimo", "vos", "fastidio", "guardian", "crupier", "admin", "administrador", "moderador", "mod", "sistema", "bot", "__general__"];
 
-// Apodos prohibidos (se buscan DENTRO del apodo, sin tildes, sin símbolos y con letras repetidas colapsadas). /nickprohibido +palabra | -palabra | lista
-let NICK_BAD = ["hdp","hijodeputa","hijoputa","puto","puta","pelotudo","forro","conchudo","concha","verga","pija","chupapija","mierda","trolo","sidoso","mongol","retrasado","violador","pedofilo","nazi","hitler"];
-const nickBadHit = (nick) => { const n = norm(nick).replace(/[^a-zñ0-9]/g, "").replace(/0/g, "o").replace(/1/g, "i").replace(/3/g, "e").replace(/4/g, "a").replace(/5/g, "s").replace(/7/g, "t").replace(/(.)\1+/g, "$1"); return NICK_BAD.some((w) => w && n.includes(w.replace(/(.)\1+/g, "$1"))); };
+// Apodos ofensivos. Se buscan DENTRO del apodo (sin tildes/símbolos, letras repetidas colapsadas).
+// NICK_BAD: inequívocos -> la persona entra en silencio fantasma (nadie ve su entrada, ni su apodo en la lista) y se avisa a los mods.
+// NICK_WEAK: palabras que pueden estar dentro de apodos normales (Vergara, computadora) -> solo se rechaza el apodo.
+let NICK_BAD = ["hdp","hijodeputa","hijoputa","chupapija","chupamela","chupala","chupame","chota","poronga","mierda","trolo","sidoso","violador","pedofilo","hitler","culiado"];
+const NICK_WEAK = ["puto","puta","pelotudo","forro","conchudo","concha","verga","pija","mongol","retrasado","nazi"];
+const NICK_SAFE = ["computa","pijama","vergara","reputa","disputa","diputa","conchit","nazir","nazar","chotac"];
+const nickNorm = (nick) => { let n = norm(nick).replace(/[^a-zñ0-9]/g, "").replace(/0/g, "o").replace(/1/g, "i").replace(/3/g, "e").replace(/4/g, "a").replace(/5/g, "s").replace(/7/g, "t").replace(/(.)\1+/g, "$1"); for (const w of NICK_SAFE) n = n.split(w).join("_"); return n; };
+const nickHas = (nick, list) => { const n = nickNorm(nick); return list.some((w) => w && n.includes(w.replace(/(.)\1+/g, "$1"))); };
+const nickBadHit = (nick) => nickHas(nick, NICK_BAD);
+const nickWeakHit = (nick) => nickHas(nick, NICK_WEAK);
 
 // Vacía: los insultos están permitidos. El admin puede sumar palabras con /filtro +palabra
 let BAD_WORDS = [];
@@ -877,13 +884,13 @@ function runCommand(c, id, text, room = "general") {
     case "nickprohibido": {
       if (!c.owner) return notice(id, "Solo el dueño.", "warn");
       const a = String(arg || "").trim();
-      if (!a || a === "lista") return notice(id, "Palabras prohibidas en apodos: " + NICK_BAD.join(", ") + "\nUso: /nickprohibido +palabra o -palabra", "mod");
+      if (!a || a === "lista") return notice(id, "Apodos ofensivos (entran en fantasma): " + NICK_BAD.join(", ") + "\nUso: /nickprohibido +palabra o -palabra", "mod");
       const w = norm(a.slice(1)).replace(/[^a-zñ0-9]/g, "");
       if (!/^[+-]/.test(a) || w.length < 2) return notice(id, "Uso: /nickprohibido +palabra o -palabra", "warn");
       if (a[0] === "+" && !NICK_BAD.includes(w)) NICK_BAD.push(w);
       if (a[0] === "-") NICK_BAD = NICK_BAD.filter((x) => x !== w);
       dirty(); logMod(c.nick, `🚫 apodos prohibidos: ${a}`);
-      return notice(id, `✅ Listo (${NICK_BAD.length} palabras). Se aplica a apodos nuevos.`, "mod");
+      return notice(id, `✅ Listo (${NICK_BAD.length} palabras). Los apodos que la contengan entran en silencio fantasma.`, "mod");
     }
     case "fantasma": {
       if (!target) return notice(id, "No encuentro a ese usuario (tiene que estar conectado/a). Uso: /fantasma Apodo [1h | 1d | 3d | 1sem]", "warn");
@@ -3170,7 +3177,7 @@ io.on("connection", (socket) => {
     if (nick.length < 2) return cb({ ok: false, error: "El apodo tiene que tener al menos 2 caracteres." });
     if (!/^[\p{L}\p{N} _.\-]+$/u.test(nick)) return cb({ ok: false, error: "Usá solo letras, números, espacios, punto, guion o guion bajo." });
     if (RESERVED.includes(norm(nick)) || norm(nick).includes("fastidio")) return cb({ ok: false, error: "Ese apodo no se puede usar." });
-    if (censor(nick).hits || nickBadHit(nick)) return cb({ ok: false, error: "Elegí otro apodo." });
+    if (censor(nick).hits || nickWeakHit(nick)) return cb({ ok: false, error: "Elegí otro apodo." });
     if (users.has(nick.toLowerCase())) {
       const hid = users.get(nick.toLowerCase()), held = clients.get(hid), hs = held && sessions.get(held.token);
       // Es la misma persona desde el mismo celu y navegador: le devolvemos su lugar
@@ -3198,6 +3205,14 @@ io.on("connection", (socket) => {
 
     c.nick = nick; c.joinedAt = now();
     achJoin(c);
+    if (!c.admin && !isShadow(c) && nickBadHit(nick)) {
+      const until = now() + 24 * 3600e3, info = { until, nick, by: "🤖 apodo ofensivo", at: now() };
+      if (c.dev) shadows.set("dev:" + c.dev, info);
+      shadows.set("nick:" + nick.toLowerCase(), info);
+      c.shadowUntil = until; dirty(); markSanction(nick, "fantasma auto");
+      notifyAdmins(`👻 ${nick} entró con un apodo ofensivo: lo dejé en silencio fantasma 1 día (nadie ve su entrada). Si fue un error: /desfantasma ${nick}`);
+      logMod("🤖 detector", `apodo ofensivo: ${nick} → fantasma 1 d`);
+    }
     c.token = newToken();
     sessions.set(c.token, { c, id: socket.id, timer: null, buf: [], bytes: 0 });
     users.set(nick.toLowerCase(), socket.id);
@@ -4857,7 +4872,7 @@ function snapshot() {
     seenBy: [...seenBy].filter(([, a]) => t - (a.at(-1)?.t || 0) < SEEN_DEV_MS), lastOf: [...lastOf].filter(([, x]) => t - x.t < SEEN_DEV_MS),
     sanctions: [...sanctions].filter(([, x]) => t - x.t < SANCTION_MS), shadows: [...shadows].filter(([, x]) => x.until > t),
     points: [...points],
-    pinned, slowMode, badWords: BAD_WORDS, nickBad: NICK_BAD, locked: [...lockedRooms], events, approvalMode,
+    pinned, slowMode, badWords: BAD_WORDS, nickBad2: NICK_BAD, locked: [...lockedRooms], events, approvalMode,
     weekly: { start: weekly.start, points: [...weekly.points] }, champions,
   };
 }
@@ -4907,7 +4922,7 @@ async function loadState() {
       (st.points || []).forEach(([n, p]) => points.set(n, p));
       pinned = st.pinned || ""; slowMode = st.slowMode || 0;
       if (Array.isArray(st.badWords)) BAD_WORDS = st.badWords;
-      if (Array.isArray(st.nickBad)) NICK_BAD = st.nickBad;
+      if (Array.isArray(st.nickBad2)) NICK_BAD = st.nickBad2;
       if (["nuevos", "todos", "no"].includes(st.approvalMode)) approvalMode = st.approvalMode;
       (st.locked || []).forEach((r) => lockedRooms.add(r));
       if (Array.isArray(st.events)) events = st.events;
