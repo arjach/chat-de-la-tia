@@ -3745,7 +3745,7 @@ function openModPanel() {
   btn(`🙋 Pedidos de permiso de fotos (${reqN})`, () => openPhotoRequests(), reqN ? "primary" : "");
   btn("⛔ Ver baneados", () => cmd("/baneados"));
   if (isOwner) btn("📋 Registro de moderación", () => cmd("/registro"));
-  btn("🛡️ Modo refugio (los nuevos solo leen)", () => { const t = prompt("¿Cuántos minutos? (escribí «off» para apagarlo)", "30"); if (t) cmd(`/refugio ${t}`); });
+  btn("🛡️ Modo refugio (los nuevos solo leen)", () => { const t = prompt("¿Cuánto tiempo? Ej: 30 (minutos), 2h o 24h. Escribí «off» para apagarlo", "30"); if (t) cmd(`/refugio ${t}`); });
   sheet.append(el("div", "modsep", "Sala: " + ROOMS[room].slice(0, 2).join(" ")));
   btn("📌 Fijar un mensaje", () => { const t = prompt("Texto a fijar arriba de la sala General:"); if (t) cmd(`/fijar ${t}`); });
   btn("📌 Quitar el mensaje fijado", () => cmd("/desfijar"));
