@@ -236,7 +236,7 @@ const role = (c) => c.owner ? "owner" : c.admin ? "mod" : null;
 
 // ---------- Baneos por celu + apodo (la IP sola no sirve: en los celus muchos comparten IP) ----------
 // bans: "dev:<celu>" / "nick:<apodo>" / "ip:<ip>" -> { until, nick, by, reason, at }
-const BAN_IP_MAX = 2 * 3600e3;  // por IP solo 2 h, para no dejar afuera a otros de la misma compañía de celular
+const BAN_IP_MAX = 24 * 3600e3; // por red hasta 24 h (los habituales con experiencia en el chat no se bloquean; ver join)
 const FOREVER = 8.64e15;
 function banFind(ip, dev, nick) {
   const t = now();
