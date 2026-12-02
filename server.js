@@ -280,6 +280,14 @@ const sanctions = new Map(); // apodo (minúsculas) -> { k: "baneo" | "silencio"
 const relAlerted = new Map(); // "apodo|otro" -> cuándo se avisó (para no repetir)
 const SEEN_DEV_MS = 60 * 86400e3, SEEN_NET_MS = 14 * 86400e3, SANCTION_MS = 30 * 86400e3;
 const netKey = (ip) => "i:" + require("crypto").createHmac("sha256", process.env.ADMIN_PASSWORD || "gente-rota").update(String(ip || "")).digest("base64url").slice(0, 16);
+// Cómo ven la conexión los mods: "Red A3F9" (código estable, siempre igual para la misma conexión) + IP parcial. El dueño ve la IP completa.
+const netCodeOf = (key) => "Red " + String(key || "").replace(/^i:/, "").replace(/[^A-Za-z0-9]/g, "").slice(0, 4).toUpperCase();
+function ipMask(ip) {
+  const v = String(ip || "").replace(/^::ffff:/, "");
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(v)) return v.split(".").slice(0, 2).join(".") + ".x.x";
+  return v.includes(":") ? v.split(":").slice(0, 2).join(":") + ":x" : "?";
+}
+const netLabel = (viewer, ip) => !ip ? "" : `${netCodeOf(netKey(ip))} · ${viewer.owner ? String(ip).replace(/^::ffff:/, "") : ipMask(ip)}`;
 function seenNote(c) {
   if (!c.nick || c.bot) return;
   const t = now(), n = c.nick, ln = n.toLowerCase(), keys = [];
@@ -700,7 +708,7 @@ function runCommand(c, id, text, room = "general") {
     let help = "Comandos: /ayuda · /reglas · /novedades (lo nuevo del chat) · /tiempo (tu límite y descanso) · /logros (los de más nivel) · /admin <clave> · /juegos (en las salas de Juegos)";
     if (c.owner) help += "\nDueño 👑: /mod <apodo> (hacer moderador a alguien conectado) · /desmod <apodo> · /crearclave <nombre> (sin que esté conectado) · /quitarclave <nombre> · /quitardescanso <apodo> (levanta un descanso o el límite de hoy) · /novedad 📻 | Título | Texto (anunciar un cambio) · /mods (ver moderadores y claves) · /db (estado de la base de datos)";
     if (c.admin) help += "\n🛡️ Moderación (o usá el botón 🛡️ Panel):" +
-      "\n• Usuarios: /info <apodo> · /cuentas <apodo> (otras cuentas) · /fantasma <apodo> [1d] · /desfantasma <apodo> · /advertir <apodo> [motivo] · /silenciar <apodo> [min] · /desilenciar <apodo> · /expulsar <apodo> [motivo] · /banear <apodo> [30m|2h|3d|1sem|perma] [motivo] · /desbanear <apodo> · /baneados · /desbanear-todo" +
+      "\n• Usuarios: /info <apodo> · /cuentas <apodo> (otras cuentas y red) · /ips (avisos de entradas) · /fantasma <apodo> [1d] · /desfantasma <apodo> · /advertir <apodo> [motivo] · /silenciar <apodo> [min] · /desilenciar <apodo> · /expulsar <apodo> [motivo] · /banear <apodo> [30m|2h|3d|1sem|perma] [motivo] · /desbanear <apodo> · /baneados · /desbanear-todo" +
       "\n• Seguridad: /refugio [min] (los recién llegados solo leen) · /refugio off · /registro (solo dueño: quién hizo qué) · /liberar Apodo (suelta un apodo 💤 trabado)" +
       "\n• Más: /apodo <apodo> <nuevo> (cambiar apodo) · /sinavatar <apodo> (quitar foto de perfil) · /sinfotos <apodo> · /confotos <apodo> · /purgar <apodo> (borra sus mensajes)" +
       "\n• Salas: /cerrar · /abrir (en la sala actual) · /lento <seg> · /limpiar · /fijar <texto> · /desfijar · /anuncio <texto>" +
@@ -879,7 +887,12 @@ function runCommand(c, id, text, room = "general") {
       if (!targetNick) return notice(id, "Uso: /cuentas Apodo — muestra otros apodos usados desde su dispositivo o su red.", "warn");
       const L = target ? { d: target.c.dev, i: target.c.ip ? netKey(target.c.ip) : "" } : lastOf.get(targetNick.toLowerCase());
       if (!L) return notice(id, `No tengo registro de «${targetNick}» (o hace mucho que no entra).`, "mod");
-      return notice(id, `${target ? target.c.nick : targetNick}${sanctionTxt(targetNick) ? " · " + sanctionTxt(targetNick) : ""}\n` + relatedText(targetNick, L.d, L.i), "mod");
+      return notice(id, `${target ? target.c.nick : targetNick}${sanctionTxt(targetNick) ? " · " + sanctionTxt(targetNick) : ""}\n📶 ${target ? netLabel(c, target.c.ip) : (L.i ? netCodeOf(L.i) : "sin dato")}\n` + relatedText(targetNick, L.d, L.i), "mod");
+    }
+    case "ips": {
+      if (!c.admin) return;
+      c.noIps = /^(no|off|apagar)$/i.test(arg.trim()) ? true : /^(si|sí|on|prender)$/i.test(arg.trim()) ? false : !c.noIps;
+      return notice(id, c.noIps ? "📶 Ya no te aviso las entradas de gente nueva. /ips para volver a verlas." : "📶 Te aviso cuando entra alguien nuevo (con su código de red). /ips para apagarlo.", "mod");
     }
     case "nickprohibido": {
       if (!c.owner) return notice(id, "Solo el dueño.", "warn");
@@ -923,7 +936,7 @@ function runCommand(c, id, text, room = "general") {
       return notice(id, `ℹ️ ${u.nick}${u.owner ? " 👑" : u.admin ? " 🛡️" : ""}\n• Conectado hace ${mins} min · estado: ${u.status}` +
         `\n• Advertencias recientes: ${u.strikes.filter((x) => t - x < 600000).length}/3 · silencios: ${u.mutes}` +
         `\n• ${u.mutedUntil > t ? `🔇 Silenciado/a (${Math.ceil((u.mutedUntil - t) / 60000)} min)` : "Puede escribir"} · ${u.noMedia ? "📷 sin fotos" : "fotos permitidas"}` +
-        `\n• Reportes (15 min): ${rep}` + (isShadow(u) ? "\n• 👻 En silencio fantasma" : "") + "\n" + relatedText(u.nick, u.dev, u.ip ? netKey(u.ip) : ""), "mod");
+        `\n• Reportes (15 min): ${rep}` + (isShadow(u) ? "\n• 👻 En silencio fantasma" : "") + "\n• 📶 " + (netLabel(c, u.ip) || "sin dato") + "\n" + relatedText(u.nick, u.dev, u.ip ? netKey(u.ip) : ""), "mod");
     }
     case "advertir": case "warn": {
       if (!target) return notice(id, "No encuentro a ese usuario.");
@@ -3967,6 +3980,7 @@ function achJoin(c) {
   { const sh = shadowFind(c); c.shadowUntil = sh ? sh.until : 0; }
   seenNote(c); relScan(c);
   { const old = profiles.get(c.pkey); c.veteran = !!old && (old.xp || 0) >= 30; }
+  if (!c.veteran && !c.admin && c.ip) for (const [sid, rc] of clients) if (rc.admin && !rc.noIps) notice(sid, `➡️ Entró ${c.nick} · ${netLabel(rc, c.ip)}${isShadow(c) ? " · 👻" : ""}${c.newProf ? " · nuevo" : ""}`, "mod");
   if (!c.veteran && !c.admin) {
     const t = now(); newJoins.push(t); while (newJoins.length && t - newJoins[0] > 2 * 60000) newJoins.shift();
     if (newJoins.length >= 10 && refugioUntil < t) { newJoins.length = 0; setRefugio(15, BOT); logMod("🤖 automático", "🛡️ activó modo refugio 15 min (10 apodos nuevos en 2 min)"); notifyAdmins("🛡️ Entraron 10 apodos nuevos en 2 minutos: activé el modo refugio por 15 min. Si era gente legítima, cortalo con /refugio off."); }
