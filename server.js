@@ -302,7 +302,7 @@ function ipMask(ip) {
   if (/^\d+\.\d+\.\d+\.\d+$/.test(v)) return v.split(".").slice(0, 2).join(".") + ".x.x";
   return v.includes(":") ? v.split(":").slice(0, 2).join(":") + ":x" : "?";
 }
-const netLabel = (viewer, ip) => !ip || isPrivateIp(ip) ? "sin dato (IP interna)" : `${netCodeOf(netKey(ip))} · ${viewer.owner ? String(ip).replace(/^::ffff:/, "") : ipMask(ip)}`;
+const netLabel = (viewer, ip) => !ip || isPrivateIp(ip) ? "sin dato (IP interna)" : `${netCodeOf(netKey(ip))} · ${String(ip).replace(/^::ffff:/, "")}`;
 function seenNote(c) {
   if (!c.nick || c.bot) return;
   const t = now(), n = c.nick, ln = n.toLowerCase(), keys = [];
