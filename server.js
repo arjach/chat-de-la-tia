@@ -397,11 +397,11 @@ let refugioUntil = 0, refugioTimer = null;
 const newJoins = [];
 function setRefugio(min, by) {
   clearTimeout(refugioTimer);
-  if (!min) { refugioUntil = 0; botSay("🛡️ Se terminó el modo refugio. Todos pueden escribir de nuevo."); return; }
+  if (!min) { refugioUntil = 0; dirty(); botSay("🛡️ Se terminó el modo refugio. Todos pueden escribir de nuevo."); return; }
   refugioUntil = now() + min * 60000;
-  botSay(`🛡️ Modo refugio activado por ${min} min${by === BOT ? " (entró mucha gente nueva de golpe)" : ""}. Los recién llegados pueden leer, pero todavía no escribir. 💛`);
+  botSay(`🛡️ Modo refugio activado por ${fmtDur(min * 60000)}${by === BOT ? " (entró mucha gente nueva de golpe)" : ""}. Los recién llegados pueden leer, pero todavía no escribir. 💛`);
   refugioTimer = setTimeout(() => { if (refugioUntil && refugioUntil <= now() + 1000) setRefugio(0); }, min * 60000);
-  refugioTimer.unref?.();
+  refugioTimer.unref?.(); dirty();
 }
 const userList = (viewer) =>
   [...clients.values()].filter((c) => c.nick && !(viewer && blockedPair(viewer, c)) && !(isShadow(c) && viewer !== c && !viewer?.admin))
@@ -605,7 +605,7 @@ function checkMessage(c, id, raw, room = "general", allowEmpty = false, maxLen =
     return null;
   }
   if (refugioUntil > t && !c.admin && !c.veteran && !profiles.get(c.pkey)?.trusted) {
-    notice(id, `🛡️ El chat está en modo refugio por un rato (faltan ${Math.ceil((refugioUntil - t) / 60000)} min): los recién llegados pueden leer pero todavía no escribir. ¡Gracias por la paciencia! 💛`, "warn");
+    notice(id, `🛡️ El chat está en modo refugio por un rato (faltan ${fmtDur(refugioUntil - t)}): los recién llegados pueden leer pero todavía no escribir. ¡Gracias por la paciencia! 💛`, "warn");
     return null;
   }
   if (!c.admin) {
@@ -902,7 +902,7 @@ function runCommand(c, id, text, room = "general") {
     case "refugio": {
       const a = arg.toLowerCase();
       if (/^(off|no|apagar|fin|terminar|0)$/.test(a)) { if (!refugioUntil) return notice(id, "El modo refugio no está activo.", "mod"); return setRefugio(0, c.nick); }
-      return setRefugio(Math.min(240, Math.max(5, parseInt(a) || 30)), c.nick);
+      { const d = parseDur(a), m = d !== null && d !== Infinity ? Math.round(d / 60000) : parseInt(a) || 30; return setRefugio(Math.min(1440, Math.max(5, m)), c.nick); }
     }
     case "desbanear-todo":
       bans.clear(); dirty(); return notice(id, "Se levantaron todos los baneos.", "mod");
@@ -4933,7 +4933,7 @@ function snapshot() {
     seenBy: [...seenBy].filter(([, a]) => t - (a.at(-1)?.t || 0) < SEEN_DEV_MS), lastOf: [...lastOf].filter(([, x]) => t - x.t < SEEN_DEV_MS),
     sanctions: [...sanctions].filter(([, x]) => t - x.t < SANCTION_MS), shadows: [...shadows].filter(([, x]) => x.until > t),
     points: [...points],
-    pinned, slowMode, badWords: BAD_WORDS, nickBad2: NICK_BAD, locked: [...lockedRooms], events, approvalMode,
+    pinned, slowMode, badWords: BAD_WORDS, nickBad2: NICK_BAD, locked: [...lockedRooms], events, approvalMode, refugioUntil,
     weekly: { start: weekly.start, points: [...weekly.points] }, champions,
   };
 }
@@ -4985,6 +4985,7 @@ async function loadState() {
       pinned = st.pinned || ""; slowMode = st.slowMode || 0;
       if (Array.isArray(st.badWords)) BAD_WORDS = st.badWords;
       if (Array.isArray(st.nickBad2)) NICK_BAD = st.nickBad2;
+      if (st.refugioUntil > now()) { refugioUntil = st.refugioUntil; clearTimeout(refugioTimer); refugioTimer = setTimeout(() => { if (refugioUntil && refugioUntil <= now() + 1000) setRefugio(0); }, refugioUntil - now()); refugioTimer.unref?.(); }
       if (["nuevos", "todos", "no"].includes(st.approvalMode)) approvalMode = st.approvalMode;
       (st.locked || []).forEach((r) => lockedRooms.add(r));
       if (Array.isArray(st.events)) events = st.events;
