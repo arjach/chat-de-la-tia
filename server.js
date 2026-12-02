@@ -355,12 +355,16 @@ function relScan(c) {
   if (relAlerted.size > 2000) relAlerted.clear();
   // Si es un apodo nuevo que entra desde la red de alguien baneado hace poco: silencio fantasma 1 h (el troll no se entera, así no rota de apodo)
   const oldP = profiles.get(c.pkey);
-  if (!isShadow(c) && !(oldP && (oldP.xp || 0) >= 30) && r.net.some((x) => banFind(null, null, x.n) && (sanctions.get(x.n.toLowerCase())?.t || 0) > t - 6 * 3600e3)) {
-    const until = t + 3600e3, info = { until, nick: c.nick, by: "🤖 detector", at: t };
+  const recent = (x) => (sanctions.get(x.n.toLowerCase())?.t || 0) > t - 6 * 3600e3;
+  // mismo dispositivo que alguien sancionado (expulsado/baneado/silenciado) hace menos de 6 h -> fantasma 1 día (cubre también sus próximos apodos desde ese celu)
+  const sameDevHit = r.dev.some((x) => sanctionTxt(x.n) && recent(x));
+  const sameNetHit = r.net.some((x) => banFind(null, null, x.n) && recent(x));
+  if (!isShadow(c) && !(oldP && (oldP.xp || 0) >= 30) && (sameDevHit || sameNetHit)) {
+    const until = t + (sameDevHit ? 24 : 1) * 3600e3, info = { until, nick: c.nick, by: "🤖 detector", at: t };
     if (c.dev) shadows.set("dev:" + c.dev, info);
     shadows.set("nick:" + c.nick.toLowerCase(), info);
     c.shadowUntil = until; dirty(); markSanction(c.nick, "fantasma auto");
-    out.push("👻 lo dejé en silencio fantasma 1 h (si es inocente: /desfantasma " + c.nick + ")");
+    out.push(`👻 lo dejé en silencio fantasma ${sameDevHit ? "1 día" : "1 h"} (si es inocente: /desfantasma ${c.nick})`);
   }
   if (out.length) { notifyAdmins(`⚠️ Posible cuenta camuflada: ${c.nick} entra desde ${out.join(" · ")}. Mirá /info ${c.nick}`); logMod("🔍 detector", `${c.nick}: ${out.join(" · ")}`); }
 }
@@ -723,7 +727,7 @@ function runCommand(c, id, text, room = "general") {
     let help = "Comandos: /ayuda · /reglas · /novedades (lo nuevo del chat) · /tiempo (tu límite y descanso) · /logros (los de más nivel) · /admin <clave> · /juegos (en las salas de Juegos)";
     if (c.owner) help += "\nDueño 👑: /mod <apodo> (hacer moderador a alguien conectado) · /desmod <apodo> · /crearclave <nombre> (sin que esté conectado) · /quitarclave <nombre> · /quitardescanso <apodo> (levanta un descanso o el límite de hoy) · /novedad 📻 | Título | Texto (anunciar un cambio) · /mods (ver moderadores y claves) · /db (estado de la base de datos)";
     if (c.admin) help += "\n🛡️ Moderación (o usá el botón 🛡️ Panel):" +
-      "\n• Usuarios: /info <apodo> · /cuentas <apodo> (otras cuentas y red) · /ips (avisos de entradas) · /fantasma <apodo> [1d] · /desfantasma <apodo> · /advertir <apodo> [motivo] · /silenciar <apodo> [min] · /desilenciar <apodo> · /expulsar <apodo> [motivo] · /banear <apodo> [30m|2h|3d|1sem|perma] [motivo] · /desbanear <apodo> · /baneados · /desbanear-todo" +
+      "\n• Usuarios: /info <apodo> · /cuentas <apodo> (otras cuentas y red) · /banred <código|IP|apodo> [1d] · /desbanred <código> · /ips (avisos de entradas) · /fantasma <apodo> [1d] · /desfantasma <apodo> · /advertir <apodo> [motivo] · /silenciar <apodo> [min] · /desilenciar <apodo> · /expulsar <apodo> [motivo] · /banear <apodo> [30m|2h|3d|1sem|perma] [motivo] · /desbanear <apodo> · /baneados · /desbanear-todo" +
       "\n• Seguridad: /refugio [min] (los recién llegados solo leen) · /refugio off · /registro (solo dueño: quién hizo qué) · /liberar Apodo (suelta un apodo 💤 trabado)" +
       "\n• Más: /apodo <apodo> <nuevo> (cambiar apodo) · /sinavatar <apodo> (quitar foto de perfil) · /sinfotos <apodo> · /confotos <apodo> · /purgar <apodo> (borra sus mensajes)" +
       "\n• Salas: /cerrar · /abrir (en la sala actual) · /lento <seg> · /limpiar · /fijar <texto> · /desfijar · /anuncio <texto>" +
@@ -846,6 +850,32 @@ function runCommand(c, id, text, room = "general") {
       if (!c.owner && (ms === Infinity || ms > 7 * 86400e3)) return notice(id, "Los moderadores pueden banear hasta 1 semana. Para más (o para siempre), hablalo con el dueño.", "warn");
       return kick(target.id, rsn, true, c.nick, ms);
     }
+    case "banred": case "banearred": {
+      // /banred <código de red | IP | apodo> [2h | 1d]  -> nadie nuevo entra desde esa conexión (los habituales con experiencia sí)
+      const tk = arg.trim().split(/\s+/).filter(Boolean); if (!tk.length) return notice(id, "Uso: /banred Código|IP|Apodo [2h|1d]. Ej: /banred JKOX 1d", "warn");
+      const what = tk[0].replace(/^red$/i, tk[1] || "").replace(/^#/, ""); let rest = tk.slice(/^red$/i.test(tk[0]) ? 2 : 1);
+      let key = "", label = "";
+      if (v4n(what) !== null || /^[0-9a-f:]{3,}$/i.test(what) && what.includes(":")) { if (isPrivateIp(what)) return notice(id, "Esa IP es interna: no sirve para banear.", "warn"); key = netKey(what); label = "IP"; }
+      else {
+        const tg = byNick(what), cand = new Set();
+        if (tg) { if (tg.c.ip && netKey(tg.c.ip)) key = netKey(tg.c.ip); label = tg.c.nick; }
+        else if (lastOf.get(what.toLowerCase())?.i) { key = lastOf.get(what.toLowerCase()).i; label = what; }
+        else { for (const k of seenBy.keys()) if (k.startsWith("i:")) cand.add(k); for (const x of lastOf.values()) if (x.i) cand.add(x.i); for (const x of clients.values()) if (x.ip && netKey(x.ip)) cand.add(netKey(x.ip)); const up = what.toUpperCase(); for (const k of cand) if (netCodeOf(k).slice(4) === up) { key = k; label = "Red " + up; break; } }
+      }
+      if (!key) return notice(id, "No encuentro esa red. Usá el código (ej. JKOX), una IP o el apodo de alguien que entró.", "warn");
+      let ms = parseDur(rest[0]); if (ms === null) ms = 24 * 3600e3; else rest = rest.slice(1);
+      if (ms > BAN_IP_MAX && !c.owner) ms = BAN_IP_MAX;
+      if (ms > 7 * 86400e3) ms = 7 * 86400e3;
+      bans.set("net:" + key, { until: now() + ms, nick: netCodeOf(key), net: true, by: c.nick, reason: rest.join(" ") || "Baneo de red", at: now() }); dirty();
+      logMod(c.nick, `📶 baneó la ${netCodeOf(key)} (${label}) por ${fmtDur(ms)}`);
+      return notifyAdmins(`📶 ${c.nick} baneó la ${netCodeOf(key)} (${label}) por ${fmtDur(ms)}. No entra gente nueva desde esa conexión. Para sacarlo: /desbanred ${netCodeOf(key).slice(4)}`);
+    }
+    case "desbanred": {
+      const code = arg.trim().replace(/^red\s*/i, "").replace(/^#/, "").toUpperCase(); let k = 0;
+      for (const [key, b] of bans) if (key.startsWith("net:") && netCodeOf(key.slice(4)).slice(4) === code) { bans.delete(key); k++; }
+      if (k) { dirty(); logMod(c.nick, `📶 sacó el baneo de la Red ${code}`); }
+      return notice(id, k ? `✅ La Red ${code} ya puede volver a entrar.` : "No encuentro un baneo de red con ese código.", "mod");
+    }
     case "liberar": {
       const t = byNick(targetNick); if (!t) return notice(id, "No encuentro ese apodo.", "warn");
       if (!t.c.away) return notice(id, `${t.c.nick} está conectado/a ahora: no está trabado.`, "warn");
@@ -859,7 +889,7 @@ function runCommand(c, id, text, room = "general") {
     }
     case "baneados": {
       const t = now(), seen = new Map();
-      for (const [k, b] of bans) if (b.until > t && !k.startsWith("ip:") && b.nick) seen.set(b.nick.toLowerCase(), b);
+      for (const [k, b] of bans) if (b.until > t && !k.startsWith("ip:") && !k.startsWith("net:") && b.nick) seen.set(b.nick.toLowerCase(), b);
       if (!seen.size) return notice(id, "No hay nadie baneado ahora. 🌿", "mod");
       return notice(id, "⛔ Baneados:\n" + [...seen.values()].map((b) => `• ${b.nick} — ${b.until >= FOREVER / 2 ? "para siempre" : "faltan " + fmtDur(b.until - t)} · por ${b.by === BOT ? "el bot" : b.by} · ${b.reason}`).join("\n") + "\n\nPara levantar uno: /desbanear Apodo", "mod");
     }
@@ -3222,6 +3252,8 @@ io.on("connection", (socket) => {
     { const wb = wellBlock(nick, c.dev || c.ip, c.admin); if (wb) return cb({ ok: false, error: wb.msg, rest: wb }); }
     // Baneo por IP: frena a los que vuelven con otro apodo y celu "limpio", pero no a los habituales
     // que comparten IP con la persona baneada (en los celus pasa seguido).
+    { const nk = c.ip && netKey(c.ip), nb = nk && bans.get("net:" + nk);
+      if (!c.admin && nb && nb.until > now()) { const old = profiles.get(pkeyOf(nick, c.dev || c.ip)); if (!old || (old.xp || 0) < 30) return cb({ ok: false, error: "No se puede entrar desde esta conexión por un rato. Si sos habitual del chat, probá más tarde." }); } }
     if (!c.admin && banFind(c.ip)) { const old = profiles.get(pkeyOf(nick, c.dev || c.ip)); if (!old || (old.xp || 0) < 30) return cb({ ok: false, error: "No se puede entrar desde esta conexión por un rato. Si sos habitual del chat, probá más tarde." }); }
     const pu = penUntil(chatPenalties, c, nick);
     if (pu) {
